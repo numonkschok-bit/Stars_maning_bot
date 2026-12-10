@@ -101,7 +101,7 @@ async def start(m: types.Message):
     if not await obuna_tekshir(uid):
         await m.answer("🔐 Botdan foydalanish uchun avval kanallarga obuna bo'ling!", reply_markup=kb_obuna())
         return
-    await m.answer(f"👋 Salom, {m.from_user.first_name}!\n💰 Balans: {get_user(uid)[2]} ⭐\nDo'stlaringni chaqir, VIP ol, pul ishlab!", reply_markup=kb_main())
+    await m.answer_photo(types.FSInputFile("start.jpg"), caption=f"👋 Salom, {m.from_user.first_name}!\n💰 Balans: {get_user(uid)[2]} ⭐\nDo'stlaringni chaqir, VIP ol, pul ishlab!", reply_markup=kb_main())
 
 @dp.callback_query(F.data=="check_obuna")
 async def check_obuna(c: types.CallbackQuery):
