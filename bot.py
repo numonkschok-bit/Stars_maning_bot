@@ -140,7 +140,8 @@ async def buy(c: types.CallbackQuery):
     cur.execute("INSERT INTO pending(user_id,type,amount,gift) VALUES(?,?,?,?)", (c.from_user.id, "VIP", price, vip)); db.commit()
     pid = cur.lastrowid
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin_ok_{pid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"admin_no_{pid}")]])
-    await bot.send_message(ADMIN_ID, f"🆕 VIP So'rov!\n🆔 ID: {c.from_user.id}\n💎 {vip} - {price} ⭐\nID: {pid}", reply_markup=kb)
+    user = f"@{c.from_user.username}" if c.from_user.username else f"{c.from_user.first_name}"
+    await bot.send_message(ADMIN_ID, f"🆕 VIP So'rov!\n👤 User: {user}\n🆔 ID: {c.from_user.id}\n💎 {vip} - {price} ⭐\nID: {pid}", reply_markup=kb)    
     await c.message.edit_text(f"✅ So'rov yuborildi! {price} ⭐ to'la, admin tasdiqlaydi. Kuting...", reply_markup=kb_main())
 
 @dp.callback_query(F.data=="withdraw")
@@ -161,7 +162,7 @@ async def wd_gift(c: types.CallbackQuery):
         [InlineKeyboardButton(text="🏆 Kubok - 100 ⭐", callback_data="gift_kubok"), InlineKeyboardButton(text="💎 Olmos - 100 ⭐", callback_data="gift_olmos")],
         [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")],
     ])
-    await c.message.edit_text("🎁 O'zingga yoqqan sovg'ani tanla, Aka!", reply_markup=kb)
+    await c.message.edit_text("🎁 O'zingga yoqqan sovg'ani tanla, !", reply_markup=kb)
 
 @dp.callback_query(F.data.startswith("gift_"))
 async def gift_do(c: types.CallbackQuery):
@@ -177,7 +178,8 @@ async def gift_do(c: types.CallbackQuery):
     pid = cur.lastrowid
     cur.execute("UPDATE users SET balance=balance-? WHERE id=?", (price, c.from_user.id)); db.commit()
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin_ok_{pid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"admin_no_{pid}")]])
-    await bot.send_message(ADMIN_ID, f"🎁 Gift Chiqarish!\n🆔 ID: {c.from_user.id}\n🎁 {name} - {price} ⭐\nID: {pid}", reply_markup=kb)
+    user = f"@{c.from_user.username}" if c.from_user.username else f"{c.from_user.first_name}"
+    await bot.send_message(ADMIN_ID, f"🎁 Gift Chiqarish!\n👤 User: {user}\n🆔 ID: {c.from_user.id}\n🎁 {name} - {price} ⭐\nID: {pid}", reply_markup=kb)   
     await c.message.edit_text(f"✅ So'rov yuborildi! {name} - {price} ⭐. Admin tasdiqlasa sovg'a keladi!", reply_markup=kb_main())
 
 @dp.callback_query(F.data=="wd_post")
@@ -198,7 +200,8 @@ async def amount_handler(m: types.Message):
     pid = cur.lastrowid
     cur.execute("UPDATE users SET balance=balance-? WHERE id=?", (amt, m.from_user.id)); db.commit()
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin_ok_{pid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"admin_no_{pid}")]])
-    await bot.send_message(ADMIN_ID, f"💸 Post Chiqarish!\n🆔 ID: {m.from_user.id}\n💰 {amt} ⭐\nID: {pid}", reply_markup=kb)
+    user = f"@{m.from_user.username}" if m.from_user.username else f"{m.from_user.first_name}"
+await bot.send_message(ADMIN_ID, f"💸 Post Chiqarish!\n👤 User: {user}\n🆔 ID: {m.from_user.id}\n💰 {amt} ⭐\nID: {pid}", reply_markup=kb)    
     await m.answer("✅ So'rov adminga yuborildi!")
 
 @dp.callback_query(F.data.startswith("admin_ok_"))
