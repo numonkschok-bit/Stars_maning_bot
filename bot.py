@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, date
 from flask import Flask
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
@@ -131,19 +131,29 @@ async def vip(c: types.CallbackQuery):
         [InlineKeyboardButton(text="VIP4 - 1000 ⭐ | 50 ⭐/kun 30 kun", callback_data="buy_VIP4")],
         [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")],
     ])
-    await c.message.edit_text("💎 VIP tanla, Aka! To'lovni Stars bilan qilasan, admin tasdiqlaydi:", reply_markup=kb)
-
+    await c.message.edit_text("💎 VIP tanla, To'lovni Stars bilan qilasan, admin tasdiqlaydi:", reply_markup=kb)
 @dp.callback_query(F.data.startswith("buy_"))
 async def buy(c: types.CallbackQuery):
     vip = c.data.replace("buy_", "")
     price = VIPS[vip]["price"]
-    cur.execute("INSERT INTO pending(user_id,type,amount,gift) VALUES(?,?,?,?)", (c.from_user.id, "VIP", price, vip)); db.commit()
-    pid = cur.lastrowid
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin_ok_{pid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"admin_no_{pid}")]])
-    user = f"@{c.from_user.username}" if c.from_user.username else f"{c.from_user.first_name}"
-    await bot.send_message(ADMIN_ID, f"🆕 VIP So'rov!\n👤 User: {user}\n🆔 ID: {c.from_user.id}\n💎 {vip} - {price} ⭐\nID: {pid}", reply_markup=kb)    
-    await c.message.edit_text(f"✅ So'rov yuborildi! {price} ⭐ to'la, admin tasdiqlaydi. Kuting...", reply_markup=kb_main())
+    await bot.send_invoice(
+        chat_id=c.from_user.id,
+        title=f"💎 {vip} VIP",
+        description=f"{vip} sotib olish - {price} ⭐",
+        payload=f"vip_{vip}",
+        currency="XTR",
+        prices=[LabeledPrice(label=vip, amount=price)]
+    )
+    await c.answer()
+@dp.pre_checkout_query()
+async def pre_checkout(pre):
+    await pre.answer(ok=True)
 
+@dp.message(F.successful_payment)
+async def success_pay(m: Message):
+    vip = m.successful_payment.invoice_payload.replace("vip_", "")
+    await m.answer(f"✅ To'lov qabul qilindi! {vip} yoqildi! 💎 Stars botga tushdi ⭐")
+    await bot.send_message(ADMIN_ID, f"🆕 {m.from_user.first_name} {vip} sotib oldi, Stars keldi ⭐")
 @dp.callback_query(F.data=="withdraw")
 async def wd(c: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[
