@@ -201,7 +201,7 @@ async def amount_handler(m: types.Message):
     cur.execute("UPDATE users SET balance=balance-? WHERE id=?", (amt, m.from_user.id)); db.commit()
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin_ok_{pid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"admin_no_{pid}")]])
     user = f"@{m.from_user.username}" if m.from_user.username else f"{m.from_user.first_name}"
-await bot.send_message(ADMIN_ID, f"💸 Post Chiqarish!\n👤 User: {user}\n🆔 ID: {m.from_user.id}\n💰 {amt} ⭐\nID: {pid}", reply_markup=kb)    
+    await bot.send_message(ADMIN_ID, f"💸 Post Chiqarish!\n👤 User: {user}\n🆔 ID: {m.from_user.id}\n💰 {amt} ⭐\nID: {pid}", reply_markup=kb)    
     await m.answer("✅ So'rov adminga yuborildi!")
 
 @dp.callback_query(F.data.startswith("admin_ok_"))
