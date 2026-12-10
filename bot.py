@@ -151,8 +151,8 @@ async def pre_checkout(pre):
 
 @dp.message(F.successful_payment)
 async def success_pay(m: Message):
-    vip = m.successful_payment.invoice_payload.replace("vip_", "")
-      get_user(m.from_user.id)
+  vip = m.successful_payment.invoice_payload.replace("vip_", "")
+  get_user(m.from_user.id)
   days = VIPS[vip]["days"]
   until = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
   cur.execute("UPDATE users SET vip=?, vip_until=?, vip_days_left=? WHERE id=?", (vip, until, days, m.from_user.id))
