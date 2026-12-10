@@ -157,8 +157,8 @@ async def success_pay(m: Message):
   until = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
   cur.execute("UPDATE users SET vip=?, vip_until=?, vip_days_left=? WHERE id=?", (vip, until, days, m.from_user.id))
   db.commit()
-    await m.answer(f"✅ To'lov qabul qilindi! {vip} yoqildi! 💎 Stars botga tushdi ⭐")
-    await bot.send_message(ADMIN_ID, f"🆕 {m.from_user.first_name} {vip} sotib oldi, Stars keldi ⭐")
+  await m.answer(f"✅ To'lov qabul qilindi! {vip} yoqildi! 💎 Stars botga tushdi ⭐")
+  await bot.send_message(ADMIN_ID, f"🆕 {m.from_user.first_name} {vip} sotib oldi, Stars keldi ⭐")
 @dp.callback_query(F.data=="withdraw")
 async def wd(c: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[
