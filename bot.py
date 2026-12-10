@@ -152,6 +152,11 @@ async def pre_checkout(pre):
 @dp.message(F.successful_payment)
 async def success_pay(m: Message):
     vip = m.successful_payment.invoice_payload.replace("vip_", "")
+      get_user(m.from_user.id)
+  days = VIPS[vip]["days"]
+  until = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+  cur.execute("UPDATE users SET vip=?, vip_until=?, vip_days_left=? WHERE id=?", (vip, until, days, m.from_user.id))
+  db.commit()
     await m.answer(f"✅ To'lov qabul qilindi! {vip} yoqildi! 💎 Stars botga tushdi ⭐")
     await bot.send_message(ADMIN_ID, f"🆕 {m.from_user.first_name} {vip} sotib oldi, Stars keldi ⭐")
 @dp.callback_query(F.data=="withdraw")
