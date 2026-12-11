@@ -2,8 +2,9 @@ import os, sqlite3, asyncio, threading, json
 from datetime import datetime, timedelta, date
 from flask import Flask
 from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandStart, StateFilter
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice, ReplyKeyboardMarkup, KeyboardButton
+from aiogram.fsm.context import FSMContext
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
@@ -204,7 +205,7 @@ async def wd_post(c: types.CallbackQuery):
     await c.message.edit_text("📮 Postga chiqarish uchun summani yozing:\n10 dan 1000000 gacha. Masalan: 100", reply_markup=kb_main())
 
 @dp.message(F.text.regexp(r"^\d+$"))
-async def amount_handler(m: types.Message):
+async def amount_handler(m: types.Message, state: FSMContext):
     if m.from_user.id == ADMIN_ID: return
     amt = int(m.text)
     if not (10 <= amt <= 1000000): return
@@ -213,13 +214,22 @@ async def amount_handler(m: types.Message):
         await m.answer("❌ Balans yetmaydi!"); return
     if u[5] == 'NO' and u[8] <= 0:
         await m.answer("❌ VIPSIZ faqat 1 marta, 5 referal kerak!"); return
-    cur.execute("INSERT INTO pending(user_id,type,amount,gift) VALUES(?,?,?,?)", (m.from_user.id, "POST", amt, "")); db.commit()
+    await state.update_data(amt=amt)
+    await m.answer("📎 Endi post manzilini yuboring (silka):")
+    await state.set_state("wait_link")
+@dp.message(StateFilter("wait_link"))
+async def link_handler(m: types.Message, state: FSMContext):
+    data = await state.get_data()
+    amt = data['amt']
+    link = m.text
+    cur.execute("INSERT INTO pending(user_id,type,amount,gift) VALUES(?,?,?,?)", (m.from_user.id, "POST", amt, link)); db.commit()
     pid = cur.lastrowid
     cur.execute("UPDATE users SET balance=balance-? WHERE id=?", (amt, m.from_user.id)); db.commit()
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin_ok_{pid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"admin_no_{pid}")]])
     user = f"@{m.from_user.username}" if m.from_user.username else f"{m.from_user.first_name}"
-    await bot.send_message(ADMIN_ID, f"💸 Post Chiqarish!\n👤 User: {user}\n🆔 ID: {m.from_user.id}\n💰 {amt} ⭐\nID: {pid}", reply_markup=kb)    
-    await m.answer("✅ So'rov adminga yuborildi,24 soat ishida starsingiz tulanadi!")
+    await bot.send_message(ADMIN_ID, f"💸 Post Chiqarish!\n👤 User: {user}\n🆔 ID: {m.from_user.id}\n💰 {amt} ⭐\n📎 Manzil: {link}\nID: {pid}", reply_markup=kb)
+    await m.answer("✅ So'rov adminga yuborildi, 24 soat ichida starsingiz tulanadi!")
+    await state.clear()
 
 @dp.callback_query(F.data.startswith("admin_ok_"))
 async def admin_ok(c: types.CallbackQuery):
@@ -242,8 +252,7 @@ async def admin_ok(c: types.CallbackQuery):
         vip_name = get_user(uid)[5]
         try:
             if CHEK_CHANNEL_ID:
-                await bot.send_message(CHEK_CHANNEL_ID, f"✅ Yangi To'lov!\n🆔 ID: {uid}\n💰 {amt} ⭐ chiqardi\n💎 {vip_name}\n🕐 {datetime.now().strftime('%d.%m.%Y %H:%M')}")
-        except: pass
+                await bot.send_message(CHEK_CHANNEL_ID, f"✅ Yangi To'lov!\n🆔 ID: {uid}\n💰 {amt} ⭐ chiqardi\n💎 {vip_name}\n📎 Manzil: {gift}\n🕐 {datetime.now().strftime('%d.%m.%Y %H:%M')}")   
         await bot.send_message(uid, f"✅ To'lovingiz tasdiqlandi! {amt} ⭐ {gift}")
     cur.execute("UPDATE pending SET status='ok' WHERE id=?", (pid,)); db.commit()
     await c.message.edit_text(f"✅ Tasdiqlandi! ID: {pid}")
@@ -275,8 +284,9 @@ async def daily(m: types.Message):
 
 @dp.callback_query(F.data=="back")
 async def back(c: types.CallbackQuery):
-    await c.message.edit_text("🏠 Asosiy menyu", reply_markup=kb_main())
-
+    await c.message.delete()
+    await c.message.answer("🏠 Asosiy menyu", reply_markup=kb_main())
+    await c.answer()
 # --- ADMIN PANEL ---
 @dp.message(F.text == "/admin")
 async def admin_panel(m: types.Message):
