@@ -121,7 +121,6 @@ async def ref(m: types.Message):
 
 @dp.message(F.text=="💎 VIP Sotib Olish")
 async def vip(m: types.Message):
-
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="VIP0 - 15 ⭐ | 2 ⭐/kun 5 kun", callback_data="buy_VIP0")],
         [InlineKeyboardButton(text="VIP1 - 60 ⭐ | 12 ⭐/kun 7 kun", callback_data="buy_VIP1")],
