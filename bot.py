@@ -117,7 +117,10 @@ async def bal(m: types.Message):
 async def ref(m: types.Message):
     uid = m.from_user.id
     me = await bot.get_me()
- await m.answer(f"👥 Referal link:\nhttps://t.me/{me.username}?start={uid}\n\n5 referal = VIP0 + 1 marta chiqarish!\nDo'sting VIP olsa 25% senga!", reply_markup=kb_main())
+    link = f"https://t.me/{me.username}?start={uid}"
+    await m.answer("Referal link:")
+    await m.answer(link)
+    await m.answer("5 referal = VIP0 + 1 marta chiqarish!", reply_markup=kb_main())
 
 @dp.message(F.text=="💎 VIP Sotib Olish")
 async def vip(m: types.Message):
