@@ -200,10 +200,10 @@ async def gift_do(c: types.CallbackQuery):
     await bot.send_message(ADMIN_ID, f"🎁 Gift Chiqarish!\n👤 User: {user}\n🆔 ID: {c.from_user.id}\n🎁 {name} - {price} ⭐\nID: {pid}", reply_markup=kb)   
     await c.message.edit_text(f"✅ So'rov yuborildi! {name} - {price} ⭐. Admin tasdiqlasa sovg'a keladi!", reply_markup=kb_main())
 
-@dp.callback_query(F.data=="wd_post")
-async def wd_post(c: types.CallbackQuery):
-    await c.message.edit_text("📮 Postga chiqarish uchun summani yozing:\n10 dan 1000000 gacha. Masalan: 100", reply_markup=kb_main())
-
+@dp.message(F.text=="📮 Postga chiqarish")
+async def wd_post(m: types.Message):
+    await m.answer("📮 Postga chiqarish uchun summani yozing:\n10 dan 1000000 gacha. Masalan: 100")
+    
 @dp.message(F.text.regexp(r"^\d+$"))
 async def amount_handler(m: types.Message, state: FSMContext):
     if m.from_user.id == ADMIN_ID: return
@@ -341,31 +341,34 @@ async def add_kanal(m: types.Message):
         KANALLAR.append(kanal); save_kanal()
         await m.answer(f"✅ {kanal} qo'shildi!")
     else: await m.answer("Bu kanal allaqachon bor!")
-@dp.message(F.text.startswith("/give"))
-async def give(m: types.Message):
-    if m.from_user.id != ADMIN_ID:
-        await m.answer("❌ Sen admin emassan!")
+@dp.message(Command("give"))
+async def give(m: Message):
+    if m.from_user.id != ADMIN_ID: return
+    parts = m.text.split()
+    if len(parts) < 3:
+        await m.answer("Foydalanish: /give @user 100 yoki /give ID 100")
         return
-    try:
-        parts = m.text.split()
-        username = parts[1].replace("@", "")  # @jahd -> jahd
-        amount = float(parts[2])
+    target = parts[1].replace("@", "")
+    amt = int(parts[2])
 
-        # Username bo'yicha qidiramiz
-        cur.execute("SELECT id FROM users WHERE username=?", (username,))
+    # Agar ID bo'lsa - to'g'ridan-to'g'ri
+    if target.isdigit():
+        uid = int(target)
+    else:
+        # Username bo'lsa - bazadan qidir
+        cur.execute("SELECT id FROM users WHERE username=?", (target,))
         row = cur.fetchone()
         if not row:
-            await m.answer(f"❌ @{username} botga hali /start bosmagan!")
+            await m.answer(f"❌ @{target} botga hali /start bosmagan!")
             return
+        uid = row[0]
 
-        user_id = row[0]
-        cur.execute("UPDATE users SET balance=balance+? WHERE id=?", (amount, user_id))
-        db.commit()
-        await m.answer(f"✅ @{username} ga {amount} ⭐ berildi!")
-        await bot.send_message(user_id, f"🎁 Admin sizga {amount} ⭐ yubordi!")
-    except:
-        await m.answer("❌ Shunaqa yoz: /give @username MIQDOR\nMasalan: /give @news 100")
-async def main():
+    cur.execute("UPDATE users SET balance=balance+? WHERE id=?", (amt, uid))
+    db.commit()
+    await m.answer(f"✅ {target} ga +{amt} ⭐ berildi!")
+    try:
+        await bot.send_message(uid, f"🎁 Admin sizga +{amt} ⭐ berdi!")
+    except: pass
     await dp.start_polling(bot)
 if __name__ == "__main__":
     asyncio.run(main())
