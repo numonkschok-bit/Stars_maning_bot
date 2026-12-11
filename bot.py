@@ -369,6 +369,7 @@ async def give(m: Message):
     try:
         await bot.send_message(uid, f"🎁 Admin sizga +{amt} ⭐ berdi!")
     except: pass
+async def main():
     await dp.start_polling(bot)
 if __name__ == "__main__":
     asyncio.run(main())
