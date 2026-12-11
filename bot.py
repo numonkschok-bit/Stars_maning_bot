@@ -253,6 +253,7 @@ async def admin_ok(c: types.CallbackQuery):
         try:
             if CHEK_CHANNEL_ID:
                 await bot.send_message(CHEK_CHANNEL_ID, f"✅ Yangi To'lov!\n🆔 ID: {uid}\n💰 {amt} ⭐ chiqardi\n💎 {vip_name}\n📎 Manzil: {gift}\n🕐 {datetime.now().strftime('%d.%m.%Y %H:%M')}")   
+        except: pass
         await bot.send_message(uid, f"✅ To'lovingiz tasdiqlandi! {amt} ⭐ {gift}")
     cur.execute("UPDATE pending SET status='ok' WHERE id=?", (pid,)); db.commit()
     await c.message.edit_text(f"✅ Tasdiqlandi! ID: {pid}")
