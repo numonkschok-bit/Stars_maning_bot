@@ -65,14 +65,14 @@ async def obuna_tekshir(uid):
             if m.status in ["left", "kicked"]: return False
         except: return False
     return True
-
+    
 def kb_main():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💎 VIP Sotib Olish", callback_data="vip")],
-        [InlineKeyboardButton(text="💰 Balans", callback_data="bal"), InlineKeyboardButton(text="👥 Referal", callback_data="ref")],
-        [InlineKeyboardButton(text="💸 Pul Chiqarish", callback_data="withdraw")],
-        [InlineKeyboardButton(text="🎁 Kunlik Bonus", callback_data="daily")],
-    ])
+    return ReplyKeyboardMarkup(keyboard=[
+        [KeyboardButton(text="💎 VIP Sotib Olish"), KeyboardButton(text="💰 Balans")],
+        [KeyboardButton(text="👥 Referal"), KeyboardButton(text="💸 Pul Chiqarish")],
+        [KeyboardButton(text="🎁 Kunlik Bonus")],
+    ], resize_keyboard=True)
+
 
 def kb_obuna():
     btns = []
@@ -109,20 +109,19 @@ async def check_obuna(c: types.CallbackQuery):
         await c.message.edit_text(f"✅ Obuna tasdiqlandi!\n💰 Balans: {get_user(c.from_user.id)[2]} ⭐", reply_markup=kb_main())
     else:
         await c.answer("❌ Hali obuna bo'lmading! Avval kanalga obuna bo'l!", show_alert=True)
-
-@dp.callback_query(F.data=="bal")
-async def bal(c: types.CallbackQuery):
-    u = get_user(c.from_user.id)
-    await c.message.edit_text(f"💰 Balans: {u[2]} ⭐\n💎 VIP: {u[5]}\n👥 Referal: {u[4]} ta", reply_markup=kb_main())
-
-@dp.callback_query(F.data=="ref")
-async def ref(c: types.CallbackQuery):
-    uid = c.from_user.id
+@dp.message(F.text=="💰 Balans")
+async def bal(m: types.Message):
+    u = get_user(m.from_user.id)
+    await m.answer(f"💰 Balans: {u[2]} ⭐\n💎 VIP: {u[5]}\n👥 Referal: {u[4]} ta", reply_markup=kb_main())
+@dp.message(F.text=="👥 Referal")
+async def ref(m: types.Message):
+    uid = m.from_user.id
     me = await bot.get_me()
-    await c.message.edit_text(f"👥 Referal link:\nhttps://t.me/{me.username}?start={uid}\n\n5 referal = VIP0 + 1 marta chiqarish!\nDo'sting VIP olsa 25% senga!", reply_markup=kb_main())
+ await m.answer(f"👥 Referal link:\nhttps://t.me/{me.username}?start={uid}\n\n5 referal = VIP0 + 1 marta chiqarish!\nDo'sting VIP olsa 25% senga!", reply_markup=kb_main())
 
-@dp.callback_query(F.data=="vip")
-async def vip(c: types.CallbackQuery):
+@dp.message(F.text=="💎 VIP Sotib Olish")
+async def vip(m: types.Message):
+
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="VIP0 - 15 ⭐ | 2 ⭐/kun 5 kun", callback_data="buy_VIP0")],
         [InlineKeyboardButton(text="VIP1 - 60 ⭐ | 12 ⭐/kun 7 kun", callback_data="buy_VIP1")],
@@ -131,7 +130,8 @@ async def vip(c: types.CallbackQuery):
         [InlineKeyboardButton(text="VIP4 - 1000 ⭐ | 50 ⭐/kun 30 kun", callback_data="buy_VIP4")],
         [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")],
     ])
-    await c.message.edit_text("💎 VIP tanla, To'lovni Stars bilan qilasan, admin tasdiqlaydi:", reply_markup=kb)
+    await m.answer("💎 VIP tanla, To'lovni Stars bilan qilasan, admin tasdiqlaydi:", reply_markup=kb)
+    
 @dp.callback_query(F.data.startswith("buy_"))
 async def buy(c: types.CallbackQuery):
     vip = c.data.replace("buy_", "")
@@ -159,15 +159,15 @@ async def success_pay(m: Message):
   db.commit()
   await m.answer(f"✅ To'lov qabul qilindi! {vip} yoqildi! 💎 Stars botga tushdi ⭐")
   await bot.send_message(ADMIN_ID, f"🆕 {m.from_user.first_name} {vip} sotib oldi, Stars keldi ⭐")
-@dp.callback_query(F.data=="withdraw")
-async def wd(c: types.CallbackQuery):
+@dp.message(F.text=="💸 Pul Chiqarish")
+async def wd(m: types.Message):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📮 Postga (Stars)", callback_data="wd_post")],
         [InlineKeyboardButton(text="🎁 Gift orqali", callback_data="wd_gift")],
         [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")],
     ])
-    await c.message.edit_text("💸 Qaysi usulda chiqarasiz?", reply_markup=kb)
-
+    await m.answer("Qaysi usulda chiqarasiz?", reply_markup=kb)
+    
 @dp.callback_query(F.data=="wd_gift")
 async def wd_gift(c: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -217,7 +217,7 @@ async def amount_handler(m: types.Message):
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin_ok_{pid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"admin_no_{pid}")]])
     user = f"@{m.from_user.username}" if m.from_user.username else f"{m.from_user.first_name}"
     await bot.send_message(ADMIN_ID, f"💸 Post Chiqarish!\n👤 User: {user}\n🆔 ID: {m.from_user.id}\n💰 {amt} ⭐\nID: {pid}", reply_markup=kb)    
-    await m.answer("✅ So'rov adminga yuborildi!")
+    await m.answer("✅ So'rov adminga yuborildi,24 soat ishida starsingiz tulanadi!")
 
 @dp.callback_query(F.data.startswith("admin_ok_"))
 async def admin_ok(c: types.CallbackQuery):
@@ -258,17 +258,18 @@ async def admin_no(c: types.CallbackQuery):
     await bot.send_message(p[1], "❌ So'rovingiz rad etildi! Pul qaytarildi.")
     await c.message.edit_text(f"❌ Rad etildi! ID: {pid}")
 
-@dp.callback_query(F.data=="daily")
-async def daily(c: types.CallbackQuery):
-    u = get_user(c.from_user.id)
+@dp.message(F.text=="🎁 Kunlik Bonus")
+async def daily(m: types.Message):
+    u = get_user(m.from_user.id)
     if u[5] == 'NO' or u[7] <= 0:
-        await c.answer("❌ VIP yo'q yoki VIP muddati tugagan!", show_alert=True); return
+        await m.answer("❌ VIP yo'q yoki VIP muddati tugagan!", show_alert=True); return
     today = date.today().isoformat()
     if u[10] == today:
-        await c.answer("❌ Bugun bonusni olding! Ertaga yana kel!", show_alert=True); return
+        await m.answer("❌ Bugun bonusni olding! Ertaga yana kel!", show_alert=True); return
     daily_amt = VIPS[u[5]]["daily"]
-    cur.execute("UPDATE users SET balance=balance+?, total_earned=total_earned+?, vip_days_left=vip_days_left-1, last_daily=? WHERE id=?", (daily_amt, daily_amt, today, c.from_user.id)); db.commit()
-    await c.message.edit_text(f"🎁 Kunlik bonus: +{daily_amt} ⭐\nBalans: {u[2]+daily_amt} ⭐", reply_markup=kb_main())
+    cur.execute("UPDATE users SET balance=balance+?, total_earned=total_earned+?, vip_days_left=vip_days_left-1, last_daily=? WHERE id=?", (daily_amt, daily_amt, today, m.from_user.id))
+    db.commit()
+    await m.answer(f"🎁 Kunlik bonus: +{daily_amt} ⭐\nBalans: ...", reply_markup=kb_main()) 
 
 @dp.callback_query(F.data=="back")
 async def back(c: types.CallbackQuery):
@@ -327,7 +328,30 @@ async def add_kanal(m: types.Message):
         KANALLAR.append(kanal); save_kanal()
         await m.answer(f"✅ {kanal} qo'shildi!")
     else: await m.answer("Bu kanal allaqachon bor!")
+@dp.message(F.text.startswith("/give"))
+async def give(m: types.Message):
+    if m.from_user.id != ADMIN_ID:
+        await m.answer("❌ Sen admin emassan!")
+        return
+    try:
+        parts = m.text.split()
+        username = parts[1].replace("@", "")  # @jahd -> jahd
+        amount = float(parts[2])
 
+        # Username bo'yicha qidiramiz
+        cur.execute("SELECT id FROM users WHERE username=?", (username,))
+        row = cur.fetchone()
+        if not row:
+            await m.answer(f"❌ @{username} botga hali /start bosmagan!")
+            return
+
+        user_id = row[0]
+        cur.execute("UPDATE users SET balance=balance+? WHERE id=?", (amount, user_id))
+        db.commit()
+        await m.answer(f"✅ @{username} ga {amount} ⭐ berildi!")
+        await bot.send_message(user_id, f"🎁 Admin sizga {amount} ⭐ yubordi!")
+    except:
+        await m.answer("❌ Shunaqa yoz: /give @username MIQDOR\nMasalan: /give @news 100")
 async def main():
     await dp.start_polling(bot)
 if __name__ == "__main__":
