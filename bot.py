@@ -2,7 +2,7 @@ import os, sqlite3, asyncio, threading, json
 from datetime import datetime, timedelta, date
 from flask import Flask
 from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import CommandStart, StateFilter
+from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice, ReplyKeyboardMarkup, KeyboardButton
 from aiogram.fsm.context import FSMContext
 
