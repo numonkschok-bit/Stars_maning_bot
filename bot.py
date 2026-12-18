@@ -17,8 +17,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
-ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "123456789").split(",") if x.strip().isdigit()}
-CHECK_CHANNEL_ID = int(os.getenv("CHECK_CHANNEL_ID", "-100123456789"))
+ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_ID", "123456789").split(",") if x.strip().isdigit()}
+CHECK_CHANNEL_ID = int(os.getenv("CHEK_CHANNEL_ID", "-100123456789"))
 
 conn = sqlite3.connect("stars_miner.db", check_same_thread=False)
 cursor = conn.cursor()
