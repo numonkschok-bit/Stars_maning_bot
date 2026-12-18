@@ -1,375 +1,489 @@
-import os, sqlite3, asyncio, threading, json
-from datetime import datetime, timedelta, date
-from flask import Flask
-from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import Command, CommandStart, StateFilter
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice, ReplyKeyboardMarkup, KeyboardButton
-from aiogram.fsm.context import FSMContext
+import asyncio
+import logging
+import os
+import sqlite3
+import time
 
-BOT_TOKEN = os.getenv("BOT_TOKEN")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-CHEK_CHANNEL_ID = os.getenv("CHEK_CHANNEL_ID", "")
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+    KeyboardButton, LabeledPrice, Message, PreCheckoutQuery, ReplyKeyboardMarkup,
+)
+from aiohttp import web
+from dotenv import load_dotenv
+load_dotenv()
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
+ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "123456789").split(",") if x.strip().isdigit()}
+CHECK_CHANNEL_ID = int(os.getenv("CHECK_CHANNEL_ID", "-100123456789"))
+
+conn = sqlite3.connect("stars_miner.db", check_same_thread=False)
+cursor = conn.cursor()
+
+def init_db():
+    cursor.execute("""CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY, vip INTEGER DEFAULT 0, balance REAL DEFAULT 0.0,
+        last_bonus INTEGER DEFAULT 0, last_mine INTEGER DEFAULT 0,
+        referrer_id INTEGER, referrals_count INTEGER DEFAULT 0, banned INTEGER DEFAULT 0)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS vip_tiers (
+        level INTEGER PRIMARY KEY, name TEXT, price_stars INTEGER, daily_mine REAL, daily_bonus REAL)""")
+    defaults = [
+        (0, "Oddiy (Free)", 0, 0.7, 0.2), (1, "VIP 1 — Boshlang'ich", 10, 1.5, 0.4),
+        (2, "VIP 2 — Bronza", 20, 2.5, 0.7), (3, "VIP 3 — Kumush", 35, 4.0, 1.1),
+        (4, "VIP 4 — Oltin", 55, 6.0, 1.6), (5, "VIP 5 — Platina", 80, 9.0, 2.2),
+        (6, "VIP 6 — Olmos", 115, 13.0, 3.0), (7, "VIP 7 — Yoqut", 160, 18.0, 4.0),
+        (8, "VIP 8 — Imperator", 220, 25.0, 5.5), (9, "VIP 9 — Afsona", 300, 35.0, 7.5),
+        (10, "VIP 10 — Qirol", 450, 50.0, 10.0),
+    ]
+    cursor.executemany("INSERT OR IGNORE INTO vip_tiers VALUES (?,?,?,?,?)", defaults)
+    cursor.execute("""CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, reward REAL)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS user_tasks (user_id INTEGER, task_id INTEGER, PRIMARY KEY (user_id, task_id))""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS withdraws (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount REAL, method TEXT, details TEXT, status TEXT)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)""")
+    cursor.execute("INSERT OR IGNORE INTO settings VALUES ('min_withdraw', '15.0')")
+    conn.commit()
+init_db()
+
+class WithdrawStates(StatesGroup):
+    waiting_amount = State()
+    waiting_post_link2 = State()
+
+class AdminStates(StatesGroup):
+    add_task_title = State()
+    add_task_reward = State()
+    edit_vip_level = State()
+    edit_vip_price = State()
+    edit_min_wd = State()
+    give_balance_id = State()
+    give_balance_amount = State()
+    ban_id = State()
+    broadcast_text = State()
+    del_task_id = State()
+    edit_bonus_level = State()
+    edit_bonus_amount = State()
+    edit_mine_level = State()
+    edit_mine_amount = State()
+
+def get_vip_tiers():
+    cursor.execute("SELECT level, name, price_stars, daily_mine, daily_bonus FROM vip_tiers ORDER BY level")
+    return {r[0]: {"name": r[1], "price": r[2], "mine_rate": r[3], "bonus_rate": r[4]} for r in cursor.fetchall()}
+
+def ensure_user(user_id, ref_id=None):
+    cursor.execute("SELECT user_id FROM users WHERE user_id=?", (user_id,))
+    if not cursor.fetchone():
+        cursor.execute("INSERT INTO users (user_id, last_mine, referrer_id) VALUES (?, ?, ?)", (user_id, int(time.time()), ref_id))
+        if ref_id and ref_id != user_id:
+            cursor.execute("UPDATE users SET referrals_count=referrals_count+1, balance=balance+1.0 WHERE user_id=?", (ref_id,))
+        conn.commit()
+
+def update_mining(user_id: int):
+    now = int(time.time())
+    cursor.execute("SELECT vip, balance, last_mine FROM users WHERE user_id=?", (user_id,))
+    row = cursor.fetchone()
+    if not row: return
+    vip, balance, last_mine = row
+    if last_mine == 0:
+        cursor.execute("UPDATE users SET last_mine=? WHERE user_id=?", (now, user_id)); conn.commit(); return
+    tiers = get_vip_tiers()
+    rate = tiers.get(vip, tiers[0])["mine_rate"] / 86400
+    earned = max(0, now - last_mine) * rate
+    cursor.execute("UPDATE users SET balance=?, last_mine=? WHERE user_id=?", (balance+earned, now, user_id)); conn.commit()
+
+def is_banned(user_id):
+    cursor.execute("SELECT banned FROM users WHERE user_id=?", (user_id,))
+    r = cursor.fetchone()
+    return r and r[0]==1
+
+def main_menu(is_admin=False):
+    rows = [[KeyboardButton(text="Balans"), KeyboardButton(text="Bonus")],
+            [KeyboardButton(text="Zadaniya"), KeyboardButton(text="Referal")],
+            [KeyboardButton(text="VIP sotib olish"), KeyboardButton(text="Withdraw")]]
+    if is_admin: rows.append([KeyboardButton(text="Admin panel")])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+router = Router()
+dp.include_router(router)
 
-app = Flask(__name__)
-@app.route('/')
-def alive(): return "Bot tirik!"
-threading.Thread(target=lambda: app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000))), daemon=True).start()
-
-# --- KANALLAR ---
-if os.path.exists("kanallar.json"):
-    KANALLAR = json.loads(open("kanallar.json").read())
-else: KANALLAR = []
-def save_kanal():
-    open("kanallar.json","w").write(json.dumps(KANALLAR))
-
-# --- DB ---
-db = sqlite3.connect("bot.db", check_same_thread=False)
-cur = db.cursor()
-cur.execute("""CREATE TABLE IF NOT EXISTS users(
-    id INTEGER PRIMARY KEY, username TEXT, balance REAL DEFAULT 0,
-    ref_by INTEGER, refs INTEGER DEFAULT 0, vip TEXT DEFAULT 'NO',
-    vip_until TEXT, vip_days_left INTEGER DEFAULT 0,
-    free_withdraw INTEGER DEFAULT 0, total_earned REAL DEFAULT 0, last_daily TEXT DEFAULT '')""")
-cur.execute("""CREATE TABLE IF NOT EXISTS pending(
-    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, type TEXT, amount REAL, gift TEXT, status TEXT DEFAULT 'wait')""")
-db.commit()
-
-VIPS = {
-    "VIP0": {"price": 15, "daily": 2, "days": 5},
-    "VIP1": {"price": 60, "daily": 12, "days": 7},
-    "VIP2": {"price": 150, "daily": 20, "days": 10},
-    "VIP3": {"price": 500, "daily": 25, "days": 30},
-    "VIP4": {"price": 1000, "daily": 50, "days": 30},
-}
-GIFTS = {
-    "ayiqcha": ("🧸 Ayiqcha", 15), "yurakcha": ("❤️ Yurakcha", 15),
-    "atirgul": ("🌹 Atirgul", 25), "quti": ("🎁 Quti", 25),
-    "tort": ("🎂 Tort", 50), "raketa": ("🚀 Raketa", 50),
-    "kubok": ("🏆 Kubok", 100), "olmos": ("💎 Olmos", 100),
-}
-
-def get_user(uid):
-    cur.execute("SELECT * FROM users WHERE id=?", (uid,))
-    r = cur.fetchone()
-    if not r:
-        cur.execute("INSERT INTO users(id) VALUES(?)", (uid,)); db.commit()
-        return get_user(uid)
-    return r
-
-async def obuna_tekshir(uid):
-    if not KANALLAR: return True
-    for kanal in KANALLAR:
-        try:
-            m = await bot.get_chat_member(kanal, uid)
-            if m.status in ["left", "kicked"]: return False
-        except: return False
-    return True
-    
-def kb_main():
-    return ReplyKeyboardMarkup(keyboard=[
-        [KeyboardButton(text="💎 VIP Sotib Olish"), KeyboardButton(text="💰 Balans")],
-        [KeyboardButton(text="👥 Referal"), KeyboardButton(text="💸 Pul Chiqarish")],
-        [KeyboardButton(text="🎁 Kunlik Bonus")],
-    ], resize_keyboard=True)
-
-
-def kb_obuna():
-    btns = []
-    for k in KANALLAR:
-        btns.append([InlineKeyboardButton(text=f"📢 {k} ga obuna bo'lish", url=f"https://t.me/{k.replace('@','')}")])
-    btns.append([InlineKeyboardButton(text="✅ Obuna bo'ldim, tekshir", callback_data="check_obuna")])
-    return InlineKeyboardMarkup(inline_keyboard=btns)
-
-@dp.message(CommandStart())
-async def start(m: types.Message):
-    uid = m.from_user.id
-    get_user(uid)
-    args = m.text.split()
-    if len(args) > 1 and args[1].isdigit():
-        ref_id = int(args[1])
-        if ref_id != uid:
-            u = get_user(uid)
-            if not u[3]:
-                cur.execute("UPDATE users SET ref_by=? WHERE id=?", (ref_id, uid))
-                cur.execute("UPDATE users SET refs=refs+1 WHERE id=?", (ref_id,)); db.commit()
-                r = get_user(ref_id)
-                if r[4] >= 5 and r[5] == 'NO':
-                    cur.execute("UPDATE users SET vip='VIP0', vip_until=?, vip_days_left=5, free_withdraw=1 WHERE id=?",
-                                ((datetime.now()+timedelta(days=5)).isoformat(), ref_id)); db.commit()
-                    await bot.send_message(ref_id, "🎉 Tabriklaymiz! 5 referal to'ldi! VIP0 ochildi + 1 marta chiqarish!")
-    if not await obuna_tekshir(uid):
-        await m.answer("🔐 Botdan foydalanish uchun avval kanallarga obuna bo'ling!", reply_markup=kb_obuna())
-        return
-    await m.answer_photo(types.FSInputFile("start.jpg"), caption=f"👋 Salom, {m.from_user.first_name}!\n💰 Balans: {get_user(uid)[2]} ⭐\nDo'stlaringni chaqir, VIP ol, pul ishlab!", reply_markup=kb_main())
-
-@dp.callback_query(F.data=="check_obuna")
-async def check_obuna(c: types.CallbackQuery):
-    if await obuna_tekshir(c.from_user.id):
-        await c.message.edit_text(f"✅ Obuna tasdiqlandi!\n💰 Balans: {get_user(c.from_user.id)[2]} ⭐", reply_markup=kb_main())
-    else:
-        await c.answer("❌ Hali obuna bo'lmading! Avval kanalga obuna bo'l!", show_alert=True)
-@dp.message(F.text=="💰 Balans")
-async def bal(m: types.Message):
-    u = get_user(m.from_user.id)
-    await m.answer(f"💰 Balans: {u[2]} ⭐\n💎 VIP: {u[5]}\n👥 Referal: {u[4]} ta", reply_markup=kb_main())
-@dp.message(F.text=="👥 Referal")
-async def ref(m: types.Message):
-    uid = m.from_user.id
-    me = await bot.get_me()
-    link = f"https://t.me/{me.username}?start={uid}"
-    await m.answer("Referal link:")
-    await m.answer(link)
-    await m.answer("5 referal = VIP0 + 1 marta chiqarish!", reply_markup=kb_main())
-
-@dp.message(F.text=="💎 VIP Sotib Olish")
-async def vip(m: types.Message):
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="VIP0 - 15 ⭐ | 2 ⭐/kun 5 kun", callback_data="buy_VIP0")],
-        [InlineKeyboardButton(text="VIP1 - 60 ⭐ | 12 ⭐/kun 7 kun", callback_data="buy_VIP1")],
-        [InlineKeyboardButton(text="VIP2 - 150 ⭐ | 20 ⭐/kun 10 kun", callback_data="buy_VIP2")],
-        [InlineKeyboardButton(text="VIP3 - 500 ⭐ | 25 ⭐/kun 30 kun", callback_data="buy_VIP3")],
-        [InlineKeyboardButton(text="VIP4 - 1000 ⭐ | 50 ⭐/kun 30 kun", callback_data="buy_VIP4")],
-        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")],
-    ])
-    await m.answer("💎 VIP tanla, To'lovni Stars bilan qilasan, admin tasdiqlaydi:", reply_markup=kb)
-    
-@dp.callback_query(F.data.startswith("buy_"))
-async def buy(c: types.CallbackQuery):
-    vip = c.data.replace("buy_", "")
-    price = VIPS[vip]["price"]
-    await bot.send_invoice(
-        chat_id=c.from_user.id,
-        title=f"💎 {vip} VIP",
-        description=f"{vip} sotib olish - {price} ⭐",
-        payload=f"vip_{vip}",
-        currency="XTR",
-        prices=[LabeledPrice(label=vip, amount=price)]
-    )
-    await c.answer()
-@dp.pre_checkout_query()
-async def pre_checkout(pre):
-    await pre.answer(ok=True)
-
-@dp.message(F.successful_payment)
-async def success_pay(m: Message):
-  vip = m.successful_payment.invoice_payload.replace("vip_", "")
-  get_user(m.from_user.id)
-  days = VIPS[vip]["days"]
-  until = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
-  cur.execute("UPDATE users SET vip=?, vip_until=?, vip_days_left=? WHERE id=?", (vip, until, days, m.from_user.id))
-  db.commit()
-  await m.answer(f"✅ To'lov qabul qilindi! {vip} yoqildi! 💎 Stars botga tushdi ⭐")
-  await bot.send_message(ADMIN_ID, f"🆕 {m.from_user.first_name} {vip} sotib oldi, Stars keldi ⭐")
-@dp.message(F.text=="💸 Pul Chiqarish")
-async def wd(m: types.Message):
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📮 Postga (Stars)", callback_data="wd_post")],
-        [InlineKeyboardButton(text="🎁 Gift orqali", callback_data="wd_gift")],
-        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")],
-    ])
-    await m.answer("Qaysi usulda chiqarasiz?", reply_markup=kb)
-    
-@dp.callback_query(F.data=="wd_gift")
-async def wd_gift(c: types.CallbackQuery):
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🧸 Ayiqcha - 15 ⭐", callback_data="gift_ayiqcha"), InlineKeyboardButton(text="❤️ Yurakcha - 15 ⭐", callback_data="gift_yurakcha")],
-        [InlineKeyboardButton(text="🌹 Atirgul - 25 ⭐", callback_data="gift_atirgul"), InlineKeyboardButton(text="🎁 Quti - 25 ⭐", callback_data="gift_quti")],
-        [InlineKeyboardButton(text="🎂 Tort - 50 ⭐", callback_data="gift_tort"), InlineKeyboardButton(text="🚀 Raketa - 50 ⭐", callback_data="gift_raketa")],
-        [InlineKeyboardButton(text="🏆 Kubok - 100 ⭐", callback_data="gift_kubok"), InlineKeyboardButton(text="💎 Olmos - 100 ⭐", callback_data="gift_olmos")],
-        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")],
-    ])
-    await c.message.edit_text("🎁 O'zingga yoqqan sovg'ani tanla, !", reply_markup=kb)
-
-@dp.callback_query(F.data.startswith("gift_"))
-async def gift_do(c: types.CallbackQuery):
-    key = c.data.replace("gift_", "")
-    name, price = GIFTS[key]
-    u = get_user(c.from_user.id)
-    can = (u[5] != 'NO') or (u[8] > 0)
-    if not can:
-        await c.answer("❌ Avval 5 referal to'plang yoki VIP oling!", show_alert=True); return
-    if u[2] < price:
-        await c.answer(f"❌ Balans yetmaydi! Kerak: {price} ⭐", show_alert=True); return
-    cur.execute("INSERT INTO pending(user_id,type,amount,gift) VALUES(?,?,?,?)", (c.from_user.id, "GIFT", price, name)); db.commit()
-    pid = cur.lastrowid
-    cur.execute("UPDATE users SET balance=balance-? WHERE id=?", (price, c.from_user.id)); db.commit()
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin_ok_{pid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"admin_no_{pid}")]])
-    user = f"@{c.from_user.username}" if c.from_user.username else f"{c.from_user.first_name}"
-    await bot.send_message(ADMIN_ID, f"🎁 Gift Chiqarish!\n👤 User: {user}\n🆔 ID: {c.from_user.id}\n🎁 {name} - {price} ⭐\nID: {pid}", reply_markup=kb)   
-    await c.message.edit_text(f"✅ So'rov yuborildi! {name} - {price} ⭐. Admin tasdiqlasa sovg'a keladi!", reply_markup=kb_main())
-
-@dp.message(F.text=="📮 Postga chiqarish")
-async def wd_post(m: types.Message):
-    await m.answer("📮 Postga chiqarish uchun summani yozing:\n10 dan 1000000 gacha. Masalan: 100")
-    
-@dp.message(F.text.regexp(r"^\d+$"))
-async def amount_handler(m: types.Message, state: FSMContext):
-    if m.from_user.id == ADMIN_ID: return
-    amt = int(m.text)
-    if not (10 <= amt <= 1000000): return
-    u = get_user(m.from_user.id)
-    if u[2] < amt:
-        await m.answer("❌ Balans yetmaydi!"); return
-    if u[5] == 'NO' and u[8] <= 0:
-        await m.answer("❌ VIPSIZ faqat 1 marta, 5 referal kerak!"); return
-    await state.update_data(amt=amt)
-    await m.answer("📎 Endi post manzilini yuboring (silka):")
-    await state.set_state("wait_link")
-@dp.message(StateFilter("wait_link"))
-async def link_handler(m: types.Message, state: FSMContext):
-    data = await state.get_data()
-    amt = data['amt']
-    link = m.text
-    cur.execute("INSERT INTO pending(user_id,type,amount,gift) VALUES(?,?,?,?)", (m.from_user.id, "POST", amt, link)); db.commit()
-    pid = cur.lastrowid
-    cur.execute("UPDATE users SET balance=balance-? WHERE id=?", (amt, m.from_user.id)); db.commit()
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"admin_ok_{pid}"), InlineKeyboardButton(text="❌ Rad", callback_data=f"admin_no_{pid}")]])
-    user = f"@{m.from_user.username}" if m.from_user.username else f"{m.from_user.first_name}"
-    await bot.send_message(ADMIN_ID, f"💸 Post Chiqarish!\n👤 User: {user}\n🆔 ID: {m.from_user.id}\n💰 {amt} ⭐\n📎 Manzil: {link}\nID: {pid}", reply_markup=kb)
-    await m.answer("✅ So'rov adminga yuborildi, 24 soat ichida starsingiz tulanadi!")
+@router.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
-
-@dp.callback_query(F.data.startswith("admin_ok_"))
-async def admin_ok(c: types.CallbackQuery):
-    if c.from_user.id != ADMIN_ID: return
-    pid = int(c.data.replace("admin_ok_", ""))
-    cur.execute("SELECT * FROM pending WHERE id=?", (pid,)); p = cur.fetchone()
-    if not p or p[5] != 'wait': return
-    uid, typ, amt, gift = p[1], p[2], p[3], p[4]
-    if typ == "VIP":
-        v = VIPS[gift]
-        cur.execute("UPDATE users SET vip=?, vip_until=?, vip_days_left=? WHERE id=?", (gift, (datetime.now()+timedelta(days=v["days"])).isoformat(), v["days"], uid))
-        ref = get_user(uid)[3]
-        if ref:
-            bonus = amt * 0.25
-            cur.execute("UPDATE users SET balance=balance+? WHERE id=?", (bonus, ref))
-            await bot.send_message(ref, f"🎉 Referalingiz VIP oldi! Sizga +{bonus} ⭐ bonus!")
-        await bot.send_message(uid, f"🎉 {gift} faollashtirildi! Har kuni {v['daily']} ⭐ olasiz!")
-    else:
-        cur.execute("UPDATE users SET free_withdraw=MAX(0,free_withdraw-1) WHERE id=?", (uid,))
-        vip_name = get_user(uid)[5]
-        try:
-            if CHEK_CHANNEL_ID:
-                await bot.send_message(CHEK_CHANNEL_ID, f"✅ Yangi To'lov!\n🆔 ID: {uid}\n💰 {amt} ⭐ chiqardi\n💎 {vip_name}\n📎 Manzil: {gift}\n🕐 {datetime.now().strftime('%d.%m.%Y %H:%M')}")   
+    args = message.text.split()
+    ref_id = None
+    if len(args)>1 and args[1].startswith("ref_"):
+        try: ref_id = int(args[1].split("_")[1])
         except: pass
-        await bot.send_message(uid, f"✅ To'lovingiz tasdiqlandi! {amt} ⭐ {gift}")
-    cur.execute("UPDATE pending SET status='ok' WHERE id=?", (pid,)); db.commit()
-    await c.message.edit_text(f"✅ Tasdiqlandi! ID: {pid}")
+    user_id = message.from_user.id
+    if is_banned(user_id):
+        await message.answer("⛔ Siz bloklangansiz."); return
+    ensure_user(user_id, ref_id)
+    update_mining(user_id)
+    tiers = get_vip_tiers()
+    cursor.execute("SELECT vip, balance FROM users WHERE user_id=?", (user_id,))
+    vip, balance = cursor.fetchone()
+    await message.answer(f"<b>Xush kelibsiz, {message.from_user.full_name}!</b>\n\n👑 Daraja: <b>{tiers[vip]['name']}</b>\n💰 Balans: <b>{balance:.2f} ★</b>\n⛏ Tezlik: <b>{tiers[vip]['mine_rate']} ★/kun</b>",
+        parse_mode="HTML", reply_markup=main_menu(user_id in ADMIN_IDS))
 
-@dp.callback_query(F.data.startswith("admin_no_"))
-async def admin_no(c: types.CallbackQuery):
-    if c.from_user.id != ADMIN_ID: return
-    pid = int(c.data.replace("admin_no_", ""))
-    cur.execute("SELECT * FROM pending WHERE id=?", (pid,)); p = cur.fetchone()
-    if not p or p[5] != 'wait': return
-    if p[2] != "VIP":
-        cur.execute("UPDATE users SET balance=balance+? WHERE id=?", (p[3], p[1]))
-    cur.execute("UPDATE pending SET status='no' WHERE id=?", (pid,)); db.commit()
-    await bot.send_message(p[1], "❌ So'rovingiz rad etildi! Pul qaytarildi.")
-    await c.message.edit_text(f"❌ Rad etildi! ID: {pid}")
+@router.message(F.text=="Balans")
+async def show_balance(message: Message):
+    ensure_user(message.from_user.id); update_mining(message.from_user.id)
+    cursor.execute("SELECT vip, balance, referrals_count FROM users WHERE user_id=?", (message.from_user.id,))
+    vip, bal, ref_cnt = cursor.fetchone()
+    tiers = get_vip_tiers()
+    await message.answer(f"💰 <b>Balans:</b>\n\n🆔 ID: <code>{message.from_user.id}</code>\n👑 Daraja: <b>{tiers[vip]['name']}</b>\n⭐ Balans: <b>{bal:.2f} ★</b>\n🚀 Tezlik: <b>{tiers[vip]['mine_rate']} ★/kun</b>\n👥 Takliflar: <b>{ref_cnt}</b>", parse_mode="HTML")
 
-@dp.message(F.text=="🎁 Kunlik Bonus")
-async def daily(m: types.Message):
-    u = get_user(m.from_user.id)
-    if u[5] == 'NO' or u[7] <= 0:
-        await m.answer("❌ VIP yo'q yoki VIP muddati tugagan!", show_alert=True); return
-    today = date.today().isoformat()
-    if u[10] == today:
-        await m.answer("❌ Bugun bonusni olding! Ertaga yana kel!", show_alert=True); return
-    daily_amt = VIPS[u[5]]["daily"]
-    cur.execute("UPDATE users SET balance=balance+?, total_earned=total_earned+?, vip_days_left=vip_days_left-1, last_daily=? WHERE id=?", (daily_amt, daily_amt, today, m.from_user.id))
-    db.commit()
-    await m.answer(f"🎁 Kunlik bonus: +{daily_amt} ⭐\nBalans: ...", reply_markup=kb_main()) 
+@router.message(F.text=="Bonus")
+async def claim_bonus(message: Message):
+    ensure_user(message.from_user.id); update_mining(message.from_user.id)
+    user_id=message.from_user.id; now=int(time.time())
+    cursor.execute("SELECT last_bonus, vip FROM users WHERE user_id=?", (user_id,))
+    last_bonus, vip = cursor.fetchone()
+    if now-last_bonus < 86400:
+        left=86400-(now-last_bonus); h,rem=divmod(left,3600); m=rem//60
+        await message.answer(f"⏳ Bonus hali tayyor emas. Qolgan: <b>{h} soat {m} daqiqa</b>", parse_mode="HTML"); return
+    bonus=get_vip_tiers()[vip]["bonus_rate"]
+    cursor.execute("UPDATE users SET balance=balance+?, last_bonus=? WHERE user_id=?", (bonus, now, user_id)); conn.commit()
+    await message.answer(f"🎁 Siz <b>{bonus} ★</b> bonus oldingiz.", parse_mode="HTML")
 
-@dp.callback_query(F.data=="back")
-async def back(c: types.CallbackQuery):
-    await c.message.delete()
-    await c.message.answer("🏠 Asosiy menyu", reply_markup=kb_main())
-    await c.answer()
-# --- ADMIN PANEL ---
-@dp.message(F.text == "/admin")
-async def admin_panel(m: types.Message):
-    if m.from_user.id != ADMIN_ID: return
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔐 Kanallar", callback_data="admin_kanallar")],
-        [InlineKeyboardButton(text="📊 Statistika", callback_data="admin_stat")],
-        [InlineKeyboardButton(text="📣 Hammaga xabar", callback_data="admin_broadcast")],
-    ])
-    await m.answer("🛠 Admin panel:", reply_markup=kb)
+@router.message(F.text=="Zadaniya")
+async def tasks_menu(message: Message):
+    ensure_user(message.from_user.id)
+    cursor.execute("SELECT id, title, reward FROM tasks"); tasks=cursor.fetchall()
+    cursor.execute("SELECT task_id FROM user_tasks WHERE user_id=?", (message.from_user.id,)); done={r[0] for r in cursor.fetchall()}
+    if not tasks: await message.answer("📋 Hozircha vazifa yo'q."); return
+    kb=[[InlineKeyboardButton(text=f"{'✅ ' if tid in done else ''}{title} (+{reward}★)", callback_data=f"do_task_{tid}")] for tid,title,reward in tasks]
+    await message.answer("📋 <b>Vazifalar:</b>", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode="HTML")
 
-@dp.callback_query(F.data=="admin_stat")
-async def admin_stat(c: types.CallbackQuery):
-    cur.execute("SELECT COUNT(*), SUM(balance) FROM users"); r = cur.fetchone()
-    cur.execute("SELECT COUNT(*) FROM pending WHERE status='wait'"); w = cur.fetchone()
-    await c.answer(f"📊 Statistika:\n👥 Odamlar: {r[0]} ta\n💰 Jami balans: {r[1] or 0} ⭐\n⏳ Kutilayotgan: {w[0]} ta", show_alert=True)
+@router.callback_query(F.data.startswith("do_task_"))
+async def process_task(call: CallbackQuery):
+    task_id=int(call.data.split("_")[2]); user_id=call.from_user.id; ensure_user(user_id)
+    cursor.execute("SELECT task_id FROM user_tasks WHERE user_id=? AND task_id=?", (user_id,task_id))
+    if cursor.fetchone(): await call.answer("Allaqachon bajarilgan!", show_alert=True); return
+    cursor.execute("SELECT reward FROM tasks WHERE id=?", (task_id,)); row=cursor.fetchone()
+    if not row: await call.answer("Topilmadi", show_alert=True); return
+    cursor.execute("INSERT INTO user_tasks VALUES (?,?)", (user_id,task_id))
+    cursor.execute("UPDATE users SET balance=balance+? WHERE user_id=?", (row[0],user_id)); conn.commit()
+    await call.answer(f"+{row[0]} ★ qo'shildi!", show_alert=True)
 
-@dp.callback_query(F.data=="admin_kanallar")
-async def admin_kanallar(c: types.CallbackQuery):
-    if not KANALLAR:
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="➕ Kanal qo'shish", callback_data="maj_kanal")]])
-        await c.message.edit_text("Hozir majburiy obuna yo'q.", reply_markup=kb); return
-    btns = []
-    for i, kanal in enumerate(KANALLAR):
-        btns.append([InlineKeyboardButton(text=f"📢 {kanal}", url=f"https://t.me/{kanal.replace('@','')}"), InlineKeyboardButton(text="❌ O'chirish", callback_data=f"del_kanal_{i}")])
-    btns.append([InlineKeyboardButton(text="➕ Yangi kanal qo'shish", callback_data="maj_kanal")])
-    await c.message.edit_text("🔐 Kanallar ro'yxati:", reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
+@router.message(F.text=="Referal")
+async def ref_menu(message: Message):
+    me=await bot.get_me()
+    await message.answer(f"🔗 <b>Referal</b>\n\nHar bir do'st uchun <b>+1.0 ★</b>\n\nSizning havolangiz:\n<code>https://t.me/{me.username}?start=ref_{message.from_user.id}</code>", parse_mode="HTML")
 
-@dp.callback_query(F.data=="maj_kanal")
-async def maj_kanal(c: types.CallbackQuery):
-    await c.message.edit_text("📢 Yangi kanal username ni yuboring:\nMasalan: @kinonk_kod\nBekor qilish: /admin")
+@router.message(F.text=="VIP sotib olish")
+async def vip_shop(message: Message):
+    tiers=get_vip_tiers()
+    kb=[[InlineKeyboardButton(text=f"{d['name']} — {d['price']} ★ ({d['mine_rate']}/kun)", callback_data=f"buy_vip_{lvl}")] for lvl,d in tiers.items() if lvl!=0]
+    await message.answer("👑 <b>VIP xarid:</b>", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb), parse_mode="HTML")
 
-@dp.callback_query(F.data.startswith("del_kanal_"))
-async def del_kanal(c: types.CallbackQuery):
-    idx = int(c.data.replace("del_kanal_", ""))
-    if idx < len(KANALLAR):
-        o = KANALLAR.pop(idx); save_kanal()
-        await c.answer(f"{o} o'chirildi ✅")
-        await c.message.edit_text(f"✅ {o} o'chirildi!")
-    else: await c.answer("Topilmadi!")
+@router.callback_query(F.data.startswith("buy_vip_"))
+async def create_invoice(call: CallbackQuery):
+    level=int(call.data.split("_")[2]); data=get_vip_tiers()[level]
+    await bot.send_invoice(chat_id=call.from_user.id, title=data["name"], description=f"Kunlik: {data['mine_rate']} ★ | Bonus: {data['bonus_rate']} ★", payload=f"vip_pay_{level}", provider_token="", currency="XTR", prices=[LabeledPrice(label=data["name"], amount=data["price"])])
+    await call.answer()
 
-@dp.callback_query(F.data=="admin_broadcast")
-async def admin_broadcast(c: types.CallbackQuery):
-    await c.message.edit_text("📣 Hammaga yubormoqchi bo'lgan xabaringni yoz:\n(Matn yuborsang, hamma userga boradi)")
+@router.pre_checkout_query()
+async def pre_checkout(query: PreCheckoutQuery): await query.answer(ok=True)
 
-@dp.message(F.text.startswith("@"))
-async def add_kanal(m: types.Message):
-    if m.from_user.id != ADMIN_ID: return
-    kanal = m.text.strip()
-    if kanal not in KANALLAR:
-        KANALLAR.append(kanal); save_kanal()
-        await m.answer(f"✅ {kanal} qo'shildi!")
-    else: await m.answer("Bu kanal allaqachon bor!")
-@dp.message(Command("give"))
-async def give(m: Message):
-    if m.from_user.id != ADMIN_ID: return
-    parts = m.text.split()
-    if len(parts) < 3:
-        await m.answer("Foydalanish: /give @user 100 yoki /give ID 100")
-        return
-    target = parts[1].replace("@", "")
-    amt = int(parts[2])
+@router.message(F.successful_payment)
+async def payment_success(message: Message):
+    payload=message.successful_payment.invoice_payload
+    if payload.startswith("vip_pay_"):
+        level=int(payload.split("_")[2])
+        cursor.execute("UPDATE users SET vip=MAX(vip,?) WHERE user_id=?", (level, message.from_user.id)); conn.commit()
+        await message.answer(f"🎉 Yangi daraja: <b>{get_vip_tiers()[level]['name']}</b>", parse_mode="HTML")
 
-    # Agar ID bo'lsa - to'g'ridan-to'g'ri
-    if target.isdigit():
-        uid = int(target)
+@router.message(F.text=="Withdraw")
+async def withdraw_menu(message: Message, state: FSMContext):
+    await state.clear(); ensure_user(message.from_user.id); update_mining(message.from_user.id)
+    cursor.execute("SELECT balance FROM users WHERE user_id=?", (message.from_user.id,)); bal=cursor.fetchone()[0]
+    cursor.execute("SELECT value FROM settings WHERE key='min_withdraw'"); min_w=float(cursor.fetchone()[0])
+    if bal < min_w: await message.answer(f"⚠️ Minimal: <b>{min_w} ★</b>. Balans: <b>{bal:.2f} ★</b>", parse_mode="HTML"); return
+    kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎁 Gift orqali", callback_data="wd_type_gift")],[InlineKeyboardButton(text="⭐ Post donat", callback_data="wd_type_post")]])
+    await message.answer("💸 <b>Usulni tanlang:</b>", reply_markup=kb, parse_mode="HTML")
+
+@router.callback_query(F.data.startswith("wd_type_"))
+async def wd_select(call: CallbackQuery, state: FSMContext):
+    method=call.data.split("_")[2]
+    if method=="gift":
+        kb=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🧸 Ayiqcha (15★)", callback_data="wd_gift_Ayiqcha_15")],
+            [InlineKeyboardButton(text="❤️ Yurakcha (25★)", callback_data="wd_gift_Yurakcha_25")],
+            [InlineKeyboardButton(text="🌹 Atirgul (50★)", callback_data="wd_gift_Atirgul_50")]])
+        await call.message.edit_text("🎁 <b>Gift tanlang:</b>", reply_markup=kb, parse_mode="HTML")
     else:
-        # Username bo'lsa - bazadan qidir
-        cur.execute("SELECT id FROM users WHERE username=?", (target,))
-        row = cur.fetchone()
-        if not row:
-            await m.answer(f"❌ @{target} botga hali /start bosmagan!")
-            return
-        uid = row[0]
+        await state.set_state(WithdrawStates.waiting_amount)
+        await call.message.edit_text("⭐ Qancha yechmoqchisiz? Son yozing (masalan 20):")
 
-    cur.execute("UPDATE users SET balance=balance+? WHERE id=?", (amt, uid))
-    db.commit()
-    await m.answer(f"✅ {target} ga +{amt} ⭐ berildi!")
-    try:
-        await bot.send_message(uid, f"🎁 Admin sizga +{amt} ⭐ berdi!")
+@router.message(WithdrawStates.waiting_amount)
+async def wd_amount(message: Message, state: FSMContext):
+    try: amount=float(message.text.strip())
+    except: await message.answer("Son yozing!"); return
+    cursor.execute("SELECT value FROM settings WHERE key='min_withdraw'"); min_w=float(cursor.fetchone()[0])
+    cursor.execute("SELECT balance FROM users WHERE user_id=?", (message.from_user.id,)); bal=cursor.fetchone()[0]
+    if amount < min_w: await message.answer(f"Minimal {min_w} ★"); return
+    if amount > bal: await message.answer("Balans yetarli emas!"); return
+    await state.update_data(amount=amount)
+    await state.set_state(WithdrawStates.waiting_post_link2)
+    await message.answer("🔗 Post linkini yuboring:")
+
+@router.message(WithdrawStates.waiting_post_link2)
+async def wd_post_submit(message: Message, state: FSMContext):
+    data=await state.get_data(); amount=data.get("amount", 15.0); link=message.text.strip(); user_id=message.from_user.id
+    cursor.execute("UPDATE users SET balance=balance-? WHERE user_id=?", (amount, user_id))
+    cursor.execute("INSERT INTO withdraws (user_id, amount, method, details, status) VALUES (?,?,?,?,'pending')", (user_id, amount, "Post Donat", link)); conn.commit()
+    w_id=cursor.lastrowid; await state.clear()
+    kb=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👤 User Profiliga O'tish", url=f"tg://user?id={user_id}")],
+        [InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"adm_wd_ok_{w_id}"), InlineKeyboardButton(text="❌ Bekor Qilish", callback_data=f"adm_wd_no_{w_id}")]
+    ])
+    for admin in ADMIN_IDS:
+        try: await bot.send_message(admin, f"🚨 <b>Yangi Post Donat!</b>\nUser: <code>{user_id}</code>\nMiqdor: <b>{amount} ★</b>\nLink: {link}", reply_markup=kb, parse_mode="HTML")
+        except: pass
+    await message.answer("✅ So'rov adminga yuborildi.")
+
+@router.callback_query(F.data.startswith("wd_gift_"))
+async def wd_gift_submit(call: CallbackQuery):
+    _,_,name,price_str=call.data.split("_"); price=int(price_str); user_id=call.from_user.id; update_mining(user_id)
+    cursor.execute("SELECT balance FROM users WHERE user_id=?", (user_id,)); bal=cursor.fetchone()[0]
+    if bal < price: await call.answer("Balans yetarli emas!", show_alert=True); return
+    cursor.execute("UPDATE users SET balance=balance-? WHERE user_id=?", (price, user_id))
+    cursor.execute("INSERT INTO withdraws (user_id, amount, method, details, status) VALUES (?,?,?,?,'pending')", (user_id, price, "Gift", name)); conn.commit()
+    w_id=cursor.lastrowid
+    kb=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👤 User Profiliga O'tish", url=f"tg://user?id={user_id}")],
+        [InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"adm_wd_ok_{w_id}"), InlineKeyboardButton(text="❌ Bekor Qilish", callback_data=f"adm_wd_no_{w_id}")]
+    ])
+    for admin in ADMIN_IDS:
+        try: await bot.send_message(admin, f"🚨 <b>Yangi Gift!</b>\nUser: <code>{user_id}</code>\nGift: <b>{name}</b>\nMiqdor: <b>{price} ★</b>", reply_markup=kb, parse_mode="HTML")
+        except: pass
+    await call.message.edit_text(f"✅ <b>{name}</b> ({price} ★) so'rovi yuborildi.", parse_mode="HTML")
+
+@router.message(F.text=="Admin panel")
+async def admin_panel(message: Message):
+    if message.from_user.id not in ADMIN_IDS: return
+    kb=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📊 Statistika", callback_data="adm_stats"), InlineKeyboardButton(text="👑 VIP narx", callback_data="adm_vip_edit")],
+        [InlineKeyboardButton(text="🎁 Bonusni o'zgartirish", callback_data="adm_bonus_edit"), InlineKeyboardButton(text="⛏ Mining tezligi", callback_data="adm_mine_edit")],
+        [InlineKeyboardButton(text="➕ Zadaniya qo'shish", callback_data="adm_task_add"), InlineKeyboardButton(text="🗑 Zadaniya o'chirish", callback_data="adm_task_del")],
+        [InlineKeyboardButton(text="💰 Min Withdraw", callback_data="adm_minwd"), InlineKeyboardButton(text="🎁 Balans berish", callback_data="adm_give")],
+        [InlineKeyboardButton(text="⛔ Ban / Unban", callback_data="adm_ban"), InlineKeyboardButton(text="📣 Hammaga xabar", callback_data="adm_broadcast")],
+        [InlineKeyboardButton(text="📋 Vazifalar ro'yxati", callback_data="adm_tasks_list")],
+    ])
+    await message.answer("🛠 <b>Admin Panel:</b>", reply_markup=kb, parse_mode="HTML")
+
+@router.callback_query(F.data=="adm_stats")
+async def adm_stats(call: CallbackQuery):
+    if call.from_user.id not in ADMIN_IDS: return
+    cursor.execute("SELECT COUNT(*) FROM users"); u=cursor.fetchone()[0]
+    cursor.execute("SELECT SUM(balance) FROM users"); tot=cursor.fetchone()[0] or 0
+    cursor.execute("SELECT COUNT(*) FROM withdraws WHERE status='pending'"); pend=cursor.fetchone()[0]
+    await call.message.edit_text(f"📊 <b>Statistika:</b>\n\n👥 Userlar: <b>{u}</b>\n💰 Jami balans: <b>{tot:.2f} ★</b>\n⏳ Kutilayotgan withdraw: <b>{pend}</b>", parse_mode="HTML")
+
+@router.callback_query(F.data=="adm_vip_edit")
+async def adm_vip_edit(call: CallbackQuery, state: FSMContext):
+    tiers=get_vip_tiers(); txt="👑 Qaysi VIP narxini o'zgartirmoqchisiz? Raqamini yozing (1-10):\n\n"
+    for lvl,d in tiers.items():
+        if lvl!=0: txt+=f"{lvl}. {d['name']} - {d['price']}★\n"
+    await call.message.answer(txt); await state.set_state(AdminStates.edit_vip_level)
+
+@router.message(AdminStates.edit_vip_level)
+async def adm_vip_level_get(message: Message, state: FSMContext):
+    try: lvl=int(message.text.strip())
+    except: await message.answer("Raqam yozing!"); return
+    await state.update_data(level=lvl); await state.set_state(AdminStates.edit_vip_price)
+    await message.answer(f"VIP {lvl} uchun yangi narxni yozing:")
+
+@router.message(AdminStates.edit_vip_price)
+async def adm_vip_price_get(message: Message, state: FSMContext):
+    try: price=int(message.text.strip())
+    except: await message.answer("Raqam yozing!"); return
+    data=await state.get_data(); lvl=data["level"]
+    cursor.execute("UPDATE vip_tiers SET price_stars=? WHERE level=?", (price, lvl)); conn.commit(); await state.clear()
+    await message.answer(f"✅ VIP {lvl} narxi {price}★ ga o'zgartirildi.")
+
+@router.callback_query(F.data=="adm_bonus_edit")
+async def adm_bonus_edit(call: CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS: return
+    tiers=get_vip_tiers()
+    txt="🎁 Qaysi VIP bonusini o'zgartirmoqchisiz? Raqamini yozing (0-10):\n\n"
+    for lvl,d in tiers.items():
+        txt+=f"{lvl}. {d['name']} - Bonus: {d['bonus_rate']}★\n"
+    await call.message.answer(txt); await state.set_state(AdminStates.edit_bonus_level)
+
+@router.message(AdminStates.edit_bonus_level)
+async def adm_bonus_level_get(message: Message, state: FSMContext):
+    try: lvl=int(message.text.strip())
+    except: await message.answer("Raqam yozing!"); return
+    await state.update_data(level=lvl); await state.set_state(AdminStates.edit_bonus_amount)
+    await message.answer(f"VIP {lvl} uchun yangi BONUS yozing (masalan 1.5):")
+
+@router.message(AdminStates.edit_bonus_amount)
+async def adm_bonus_amount_get(message: Message, state: FSMContext):
+    try: bonus=float(message.text.strip())
+    except: await message.answer("Son yozing!"); return
+    data=await state.get_data(); lvl=data["level"]
+    cursor.execute("UPDATE vip_tiers SET daily_bonus=? WHERE level=?", (bonus, lvl)); conn.commit(); await state.clear()
+    await message.answer(f"✅ VIP {lvl} bonusi {bonus}★ ga o'zgartirildi.")
+
+@router.callback_query(F.data=="adm_mine_edit")
+async def adm_mine_edit(call: CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS: return
+    tiers=get_vip_tiers()
+    txt="⛏ Qaysi VIP mining tezligini o'zgartirmoqchisiz? Raqamini yozing (0-10):\n\n"
+    for lvl,d in tiers.items():
+        txt+=f"{lvl}. {d['name']} - Mining: {d['mine_rate']}★/kun\n"
+    await call.message.answer(txt); await state.set_state(AdminStates.edit_mine_level)
+
+@router.message(AdminStates.edit_mine_level)
+async def adm_mine_level_get(message: Message, state: FSMContext):
+    try: lvl=int(message.text.strip())
+    except: await message.answer("Raqam yozing!"); return
+    await state.update_data(level=lvl); await state.set_state(AdminStates.edit_mine_amount)
+    await message.answer(f"VIP {lvl} uchun yangi MINING tezligi yozing (kuniga necha ★, masalan 2.5):")
+
+@router.message(AdminStates.edit_mine_amount)
+async def adm_mine_amount_get(message: Message, state: FSMContext):
+    try: rate=float(message.text.strip())
+    except: await message.answer("Son yozing!"); return
+    data=await state.get_data(); lvl=data["level"]
+    cursor.execute("UPDATE vip_tiers SET daily_mine=? WHERE level=?", (rate, lvl)); conn.commit(); await state.clear()
+    await message.answer(f"✅ VIP {lvl} mining tezligi {rate}★/kun ga o'zgartirildi.")
+
+@router.callback_query(F.data=="adm_minwd")
+async def adm_minwd(call: CallbackQuery, state: FSMContext):
+    await call.message.answer("Yangi minimal withdraw yozing:"); await state.set_state(AdminStates.edit_min_wd)
+
+@router.message(AdminStates.edit_min_wd)
+async def adm_minwd_get(message: Message, state: FSMContext):
+    try: v=float(message.text.strip())
+    except: await message.answer("Son yozing!"); return
+    cursor.execute("UPDATE settings SET value=? WHERE key='min_withdraw'", (str(v),)); conn.commit(); await state.clear()
+    await message.answer(f"✅ Min Withdraw {v}★ ga o'zgartirildi.")
+
+@router.callback_query(F.data=="adm_task_add")
+async def adm_task_add(call: CallbackQuery, state: FSMContext):
+    await call.message.answer("Yangi vazifa nomini yozing:"); await state.set_state(AdminStates.add_task_title)
+
+@router.message(AdminStates.add_task_title)
+async def adm_task_title(message: Message, state: FSMContext):
+    await state.update_data(title=message.text); await state.set_state(AdminStates.add_task_reward)
+    await message.answer("Mukofotni yozing (masalan 2.5):")
+
+@router.message(AdminStates.add_task_reward)
+async def adm_task_reward(message: Message, state: FSMContext):
+    try: rew=float(message.text.strip())
+    except: await message.answer("Son yozing!"); return
+    data=await state.get_data()
+    cursor.execute("INSERT INTO tasks (title, reward) VALUES (?,?)", (data["title"], rew)); conn.commit(); await state.clear()
+    await message.answer(f"✅ Vazifa qo'shildi: {data['title']} (+{rew}★)")
+
+@router.callback_query(F.data=="adm_tasks_list")
+async def adm_tasks_list(call: CallbackQuery):
+    cursor.execute("SELECT id, title, reward FROM tasks"); tasks=cursor.fetchall()
+    if not tasks: await call.message.answer("Vazifa yo'q."); return
+    txt="📋 Vazifalar:\n\n"+"\n".join([f"ID {t[0]}: {t[1]} - {t[2]}★" for t in tasks])
+    await call.message.answer(txt)
+
+@router.callback_query(F.data=="adm_task_del")
+async def adm_task_del(call: CallbackQuery, state: FSMContext):
+    await call.message.answer("O'chirmoqchi bo'lgan vazifa ID sini yozing:"); await state.set_state(AdminStates.del_task_id)
+
+@router.message(AdminStates.del_task_id)
+async def adm_task_del_get(message: Message, state: FSMContext):
+    try: tid=int(message.text.strip())
+    except: await message.answer("ID yozing!"); return
+    cursor.execute("DELETE FROM tasks WHERE id=?", (tid,)); cursor.execute("DELETE FROM user_tasks WHERE task_id=?", (tid,)); conn.commit(); await state.clear()
+    await message.answer(f"✅ Vazifa {tid} o'chirildi.")
+
+@router.callback_query(F.data=="adm_give")
+async def adm_give(call: CallbackQuery, state: FSMContext):
+    await call.message.answer("Balans bermoqchi bo'lgan user ID sini yozing:"); await state.set_state(AdminStates.give_balance_id)
+
+@router.message(AdminStates.give_balance_id)
+async def adm_give_id(message: Message, state: FSMContext):
+    try: uid=int(message.text.strip())
+    except: await message.answer("ID yozing!"); return
+    await state.update_data(uid=uid); await state.set_state(AdminStates.give_balance_amount)
+    await message.answer("Qancha balans? Manfiy yozsangiz ayiriladi (masalan -10):")
+
+@router.message(AdminStates.give_balance_amount)
+async def adm_give_amount(message: Message, state: FSMContext):
+    try: amt=float(message.text.strip())
+    except: await message.answer("Son yozing!"); return
+    data=await state.get_data()
+    cursor.execute("UPDATE users SET balance=balance+? WHERE user_id=?", (amt, data["uid"])); conn.commit(); await state.clear()
+    await message.answer(f"✅ User {data['uid']} ga {amt}★ berildi.")
+    try: await bot.send_message(data["uid"], f"💰 Admin sizga {amt}★ berdi!")
     except: pass
+
+@router.callback_query(F.data=="adm_ban")
+async def adm_ban(call: CallbackQuery, state: FSMContext):
+    await call.message.answer("Ban qilmoqchi / ochmoqchi bo'lgan user ID sini yozing:"); await state.set_state(AdminStates.ban_id)
+
+@router.message(AdminStates.ban_id)
+async def adm_ban_get(message: Message, state: FSMContext):
+    try: uid=int(message.text.strip())
+    except: await message.answer("ID yozing!"); return
+    cursor.execute("SELECT banned FROM users WHERE user_id=?", (uid,)); r=cursor.fetchone()
+    if not r: await message.answer("User topilmadi."); await state.clear(); return
+    new=0 if r[0]==1 else 1
+    cursor.execute("UPDATE users SET banned=? WHERE user_id=?", (new, uid)); conn.commit(); await state.clear()
+    await message.answer(f"✅ User {uid} {'banlandi' if new==1 else 'bandan ochildi'}.")
+
+@router.callback_query(F.data=="adm_broadcast")
+async def adm_broadcast(call: CallbackQuery, state: FSMContext):
+    await call.message.answer("Hammaga yuboriladigan xabar matnini yozing:"); await state.set_state(AdminStates.broadcast_text)
+
+@router.message(AdminStates.broadcast_text)
+async def adm_broadcast_send(message: Message, state: FSMContext):
+    text=message.text; await state.clear()
+    cursor.execute("SELECT user_id FROM users WHERE banned=0"); users=cursor.fetchall()
+    count=0
+    for (uid,) in users:
+        try: await bot.send_message(uid, text); count+=1
+        except: pass
+    await message.answer(f"✅ {count} ta userga yuborildi.")
+
+@router.callback_query(F.data.startswith("adm_wd_"))
+async def adm_wd_action(call: CallbackQuery):
+    if call.from_user.id not in ADMIN_IDS: return
+    _,_,action,w_id_str=call.data.split("_"); w_id=int(w_id_str)
+    cursor.execute("SELECT user_id, amount, method, details, status FROM withdraws WHERE id=?", (w_id,)); w=cursor.fetchone()
+    if not w: await call.answer("Topilmadi", show_alert=True); return
+    u_id, amount, method, details, status = w
+    if status!="pending": await call.answer("Allaqachon ko'rilgan", show_alert=True); return
+    if action=="ok":
+        cursor.execute("UPDATE withdraws SET status='approved' WHERE id=?", (w_id,)); conn.commit()
+        try:
+            await bot.send_message(CHECK_CHANNEL_ID, f"✅ <b>To'lov amalga oshirildi!</b>\n\n👤 User: <code>{u_id}</code>\n🎁 Usul: {method} ({details})\n⭐ Miqdor: <b>{amount} ★</b>", parse_mode="HTML")
+        except: pass
+        try: await bot.send_message(u_id, f"🎉 {amount} ★ yechish so'rovingiz tasdiqlandi!")
+        except: pass
+        await call.message.edit_text("✅ Tasdiqlandi.")
+    else:
+        cursor.execute("UPDATE withdraws SET status='rejected' WHERE id=?", (w_id,))
+        cursor.execute("UPDATE users SET balance=balance+? WHERE user_id=?", (amount, u_id)); conn.commit()
+        try: await bot.send_message(u_id, "❌ So'rovingiz rad etildi. Balans qaytarildi.")
+        except: pass
+        await call.message.edit_text("❌ Rad etildi.")
+
 async def main():
+    logging.basicConfig(level=logging.INFO)
+    async def handle(request):
+        return web.Response(text="Bot ishlayapti!")
+    app = web.Application()
+    app.router.add_get("/", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", "10000"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
     await dp.start_polling(bot)
-if __name__ == "__main__":
+
+if __name__=="__main__":
     asyncio.run(main())
